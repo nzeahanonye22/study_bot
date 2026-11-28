@@ -5,6 +5,24 @@ import os
 import re
 
 TOKEN = os.getenv("BOT_TOKEN")
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+def start_dummy_server():
+    port = int(os.getenv("PORT", 10000))
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"Bot is alive")
+        def log_message(self, *args):
+            pass
+    try:
+        HTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    except Exception as e:
+        print(f"Dummy server error: {e}")
+
+threading.Thread(target=start_dummy_server, daemon=True).start()
 
 PDF_FILE = "csc313.pdf"
 CHUNKS = []
