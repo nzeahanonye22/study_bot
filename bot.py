@@ -3,10 +3,10 @@ from telegram.ext import Application, CommandHandler, MessageHandler, filters, C
 import pymupdf
 import os
 import re
-
-TOKEN = os.getenv("BOT_TOKEN")
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+TOKEN = os.getenv("BOT_TOKEN")
 
 def start_dummy_server():
     port = int(os.getenv("PORT", 10000))
@@ -26,80 +26,125 @@ threading.Thread(target=start_dummy_server, daemon=True).start()
 
 PDF_FILE = "csc313.pdf"
 CHUNKS = []
+FULL_TEXT = ""
+
+def clean_chunk(text):
+    # Fix 1: Remove duplicated lines / sentences from bad PDF extraction
+    lines = []
+    seen = set()
+    for line in text.split("\n"):
+        line = line.strip()
+        if not line or line in seen:
+            continue
+        seen.add(line)
+        lines.append(line)
+    # Join, then remove duplicated sentences inside the chunk
+    joined = " ".join(lines)
+    sentences = re.split(r'(?<=[.!])\s+', joined)
+    seen_s = set()
+    out_s = []
+    for s in sentences:
+        s = s.strip()
+        if s and s not in seen_s:
+            seen_s.add(s)
+            out_s.append(s)
+    return " ".join(out_s)
 
 def load_pdf():
-    global CHUNKS
+    global CHUNKS, FULL_TEXT
     try:
         doc = pymupdf.open(PDF_FILE)
         full_text = ""
         for page in doc:
             full_text += page.get_text() + "\n"
-        paras = [p.strip() for p in re.split(r'\n\s*\n', full_text) if len(p.strip()) > 80]
-        CHUNKS = paras
+        FULL_TEXT = full_text
+        # Fix 2: Split by lines, not just blank lines, and keep short chunks
+        # Keep paragraphs but also keep headings / list items
+        raw_paras = [p.strip() for p in re.split(r'\n\s*\n', full_text) if len(p.strip()) > 20]
+        CHUNKS = []
+        for p in raw_paras:
+            c = clean_chunk(p)
+            if len(c) > 20:
+                CHUNKS.append(c)
         print(f"Loaded PDF: {len(doc)} pages, {len(CHUNKS)} chunks")
     except Exception as e:
         print(f"PDF load error: {e}")
         CHUNKS = []
 
-def search_pdf(query):
-    query_words = [w.lower() for w in re.findall(r'\w+', query) if len(w) > 3]
+def search_pdf(query, mode="ask"):
+    q = query.lower().strip()
+    query_words = [w.lower() for w in re.findall(r'\w+', q) if len(w) > 3]
     if not query_words or not CHUNKS:
         return None
 
-    q = query.lower()
-
-    # 1. SPECIAL CASE: User wants a LIST (like the 8 fallacies)
-    if "list" in q or "fallacies" in q or "all 8" in q or "eight" in q:
-        # Find the chunk where the topic starts
-        start_idx = -1
+    # --- DEFINE MODE: find "Term: definition" exactly ---
+    if mode == "define":
+        term = q.replace("define", "").strip()
+        # 1. Exact "Term:" pattern
+        for chunk in CHUNKS:
+            # e.g. "Openness: The attribute..."
+            m = re.search(rf"\b{re.escape(term)}\b\s*:\s*(.+)", chunk, re.IGNORECASE)
+            if m:
+                return clean_chunk(m.group(0))[:900]
+        # 2. Fallback: chunk where term is in first 40 chars (heading) + next chunk
         for i, chunk in enumerate(CHUNKS):
-            if "fallacies" in chunk.lower():
+            if term in chunk.lower()[:80]:
+                combined = chunk
+                if i + 1 < len(CHUNKS):
+                    combined += " " + CHUNKS[i+1]
+                return clean_chunk(combined)[:900]
+
+    # --- LIST MODE: works for ANY list, not just fallacies ---
+    if mode == "ask" and ("list" in q or "attributes" in q or "types" in q or "fallacies" in q or "examples" in q or "characteristics" in q):
+        # Find where topic starts in FULL_TEXT, not just CHUNKS
+        # Use FULL_TEXT lines so we don't lose "1." on its own line
+        lines = [l.strip() for l in FULL_TEXT.split("\n") if l.strip()]
+        start_idx = -1
+        # topic = main keyword, e.g. "fallacies" or "attributes"
+        topic = "fallacies" if "fallacies" in q else query_words[-1] if query_words else ""
+        for i, line in enumerate(lines):
+            if topic and topic in line.lower():
                 start_idx = i
                 break
-        
         if start_idx != -1:
             results = []
-            # Flatten all lines from the list area into one list
-            all_lines = []
-            for chunk in CHUNKS[start_idx:start_idx + 10]:
-                for line in chunk.split("\n"):
-                    line = line.strip()
-                    if line:
-                        all_lines.append(line)
-
-            # Now walk through and join "1." + next line together
-            for i, line in enumerate(all_lines):
-                # Case 1: "1." alone on a line -> join with next line
-                if re.match(r'^\d+\.\s*$', line) or re.match(r'^\d+\)\s*$', line):
-                    if i + 1 < len(all_lines):
-                        combined = f"{line} {all_lines[i+1]}"
+            window = lines[start_idx:start_idx+60]
+            for j, line in enumerate(window):
+                if re.match(r'^\d+\.\s*$', line):
+                    if j+1 < len(window):
+                        combined = f"{line} {window[j+1]}"
                         if combined not in results:
                             results.append(combined)
-                # Case 2: "1. The network..." already on one line
-                elif re.match(r'^\d+\.\s+\S', line) or re.match(r'^\d+\)\s+\S', line):
+                elif re.match(r'^\d+\.\s+\S', line):
                     if line not in results:
                         results.append(line)
-                # Case 3: bullet
-                elif line.startswith("-") or line.startswith("•"):
+                elif re.match(r'^\d+\)\s+\S', line):
                     if line not in results:
                         results.append(line)
-                    # Also catch lines like "The network is reliable" if they are short
-                    # and follow a number - we already got them above
-
             if len(results) >= 3:
-                return "The 8 Fallacies of Distributed Computing:\n\n" + "\n".join(results[:8])
+                title = " ".join(query_words).title()
+                return f"{title}:\n\n" + "\n".join(results[:10])
 
-    # 2. NORMAL SEARCH - your old logic, unchanged
+    # --- NORMAL ASK / DEFINE FALLBACK ---
     best = None
     best_score = 0
-    for chunk in CHUNKS:
+    # Skip CHUNKS[0] if it's the generic intro - search from 1 onwards first
+    search_pool = CHUNKS[1:] if len(CHUNKS) > 5 else CHUNKS
+    for chunk in search_pool:
         low = chunk.lower()
         score = sum(1 for w in query_words if w in low)
+        # Big bonus if ALL words appear together
+        if query_words and all(w in low for w in query_words):
+            score += 5
+        # Penalty for the generic intro chunk
+        if "a distributed system is a collection" in low and len(query_words) > 1:
+            score -= 3
         if score > best_score:
             best_score = score
             best = chunk
-    if best_score == 0:
+    if best_score <= 0:
         return None
+    best = clean_chunk(best)
     if len(best) > 900:
         best = best[:900] + "..."
     return best
@@ -129,7 +174,7 @@ async def define(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Usage: /define scalability")
         return
     query = " ".join(context.args)
-    result = search_pdf(query)
+    result = search_pdf(query, mode="define")
     if result:
         await update.message.reply_text(f"From your PDF (Ch1-Ch6):\n\n{result}")
     else:
@@ -140,7 +185,7 @@ async def ask(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Usage: /ask What is fault tolerance?")
         return
     query = " ".join(context.args)
-    result = search_pdf(query)
+    result = search_pdf(query, mode="ask")
     if result:
         await update.message.reply_text(f"From your PDF:\n\n{result}")
     else:
