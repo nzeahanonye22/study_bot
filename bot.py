@@ -59,18 +59,30 @@ def search_pdf(query):
         
         if start_idx != -1:
             results = []
-            # Look at this chunk + next 10 chunks for list items
+            # Flatten all lines from the list area into one list
+            all_lines = []
             for chunk in CHUNKS[start_idx:start_idx + 10]:
-                # Split chunk into lines and keep only list-like lines
                 for line in chunk.split("\n"):
                     line = line.strip()
-                    if not line:
-                        continue
-                    # 1. ... / 1) ... / - ... / • ...
-                    if line[0].isdigit() or line.startswith("-") or line.startswith("•"):
-                        # Avoid duplicates
-                        if line not in results:
-                            results.append(line)
+                    if line:
+                        all_lines.append(line)
+
+            # Now walk through and join "1." + next line together
+            for i, line in enumerate(all_lines):
+                # Case 1: "1." alone on a line -> join with next line
+                if re.match(r'^\d+\.\s*$', line) or re.match(r'^\d+\)\s*$', line):
+                    if i + 1 < len(all_lines):
+                        combined = f"{line} {all_lines[i+1]}"
+                        if combined not in results:
+                            results.append(combined)
+                # Case 2: "1. The network..." already on one line
+                elif re.match(r'^\d+\.\s+\S', line) or re.match(r'^\d+\)\s+\S', line):
+                    if line not in results:
+                        results.append(line)
+                # Case 3: bullet
+                elif line.startswith("-") or line.startswith("•"):
+                    if line not in results:
+                        results.append(line)
                     # Also catch lines like "The network is reliable" if they are short
                     # and follow a number - we already got them above
 
