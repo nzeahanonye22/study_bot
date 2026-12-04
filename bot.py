@@ -45,6 +45,39 @@ def search_pdf(query):
     query_words = [w.lower() for w in re.findall(r'\w+', query) if len(w) > 3]
     if not query_words or not CHUNKS:
         return None
+
+    q = query.lower()
+
+    # 1. SPECIAL CASE: User wants a LIST (like the 8 fallacies)
+    if "list" in q or "fallacies" in q or "all 8" in q or "eight" in q:
+        # Find the chunk where the topic starts
+        start_idx = -1
+        for i, chunk in enumerate(CHUNKS):
+            if "fallacies" in chunk.lower():
+                start_idx = i
+                break
+        
+        if start_idx != -1:
+            results = []
+            # Look at this chunk + next 10 chunks for list items
+            for chunk in CHUNKS[start_idx:start_idx + 10]:
+                # Split chunk into lines and keep only list-like lines
+                for line in chunk.split("\n"):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    # 1. ... / 1) ... / - ... / • ...
+                    if line[0].isdigit() or line.startswith("-") or line.startswith("•"):
+                        # Avoid duplicates
+                        if line not in results:
+                            results.append(line)
+                    # Also catch lines like "The network is reliable" if they are short
+                    # and follow a number - we already got them above
+
+            if len(results) >= 3:
+                return "The 8 Fallacies of Distributed Computing:\n\n" + "\n".join(results[:8])
+
+    # 2. NORMAL SEARCH - your old logic, unchanged
     best = None
     best_score = 0
     for chunk in CHUNKS:
